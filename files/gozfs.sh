@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Current Version: 2.24
+# Current Version: 2.25
 
 # original script by Philipp Wuensche at http://anonsvn.h3q.com/s/gpt-zfsroot.sh
 # This script is considered beer ware (http://en.wikipedia.org/wiki/Beerware)
@@ -48,7 +48,7 @@
 
 [ "${DEBUG:-}" = "1" ] && set -x
 
-ftphost="ftp://ftp.de.freebsd.org/pub/FreeBSD/releases/amd64/amd64/12.3-BETA3/"
+ftphost="http://ftp.freebsd.org/pub/FreeBSD/releases/amd64/15.2-RELEASE/"
 ftp_mirror_list="ftp6.ua ftp1.fr ftp2.de"
 filelist="base lib32 kernel"
 filelist_debug="base-dbg lib32-dbg kernel-dbg"
@@ -139,7 +139,7 @@ if [ -z "$devcount" ] || [ "$devcount" = ' ' ] || [ "$devcount" = "0" ]; then
 fi
 
 #[ -z "$distdir" ] && distdir="/mfs"
-[ -z "$ftphost" ] && ftphost="ftp://ftp.de.freebsd.org/pub/FreeBSD/releases/amd64/amd64/12.3-BETA3/"
+[ -z "$ftphost" ] && ftphost="http://ftp.freebsd.org/pub/FreeBSD/releases/amd64/15.2-RELEASE/"
 [ -z "$timezone" ] && timezone="Europe/Kyiv"
 [ -z "$memdisksize" ] && memdisksize=350M # deprecated
 [ -z "$password" ] && password="mfsroot123"

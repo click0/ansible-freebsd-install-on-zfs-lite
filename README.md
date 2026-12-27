@@ -16,7 +16,7 @@ MfsBSD runs from memory and leaves the disks free. This role turns such a host i
 partitions, ZFS pool, base system, boot loader, network, ssh access. No questions are asked and no console is needed.
 
 The role is a thin runner (hence `lite`) for one shell script,
-[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.24**.
+[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.25**.
 The script does the installation; the role checks the variables, runs the script, watches it and reboots the host.
 
 MfsBSD can be started from a CD, PXE, the provider's rescue mode, or from a running Linux with the role
@@ -164,17 +164,35 @@ The sector size of a pool cannot be changed later.
 ## Encryption
 
 `fiozl_encryption_mode: native` adds one encrypted dataset, `<pool>/encrypted` (OpenZFS native encryption, `aes-256-gcm`),
-mounted at `/encrypted`. The root filesystem is **not** encrypted, so the server boots without anybody at the console.
+mounted at `/encrypted`. The root filesystem is **not** encrypted.
 
 - The passphrase (at least 8 characters) comes from `fiozl_encrypt_passphrase` (keep it in `ansible-vault`;
   the role uploads it to a root-only file) or from a file that is already on the host (`fiozl_encrypt_passphrase_file`).
 - After the dataset is created it is switched to `keylocation=prompt` and the temporary key file is removed:
   the passphrase is not stored on the disks.
-- After every boot the dataset is locked. FreeBSD versions whose `rc.d/zfskeys` knows `zfskeys_prompt_enable`
-  ask for the passphrase on the console; on the others (14.4 and older) unlock it by hand:
+- After every boot the dataset is locked, and what happens next depends on the release:
+
+| Installed release | At boot |
+| --- | --- |
+| 15.0 and newer (the default 15.2 included) | The boot **stops and waits for the passphrase on the console**, before the network and `sshd` are started. With the right passphrase the dataset is mounted and the boot goes on. A server without console access does not come up, and the wait for sshd at the end of the role fails. |
+| 14.4 and older | The server boots without anybody at the console; the dataset stays locked until you unlock it by hand. |
+
+To unlock by hand:
 
 ```
 zfs load-key -a && zfs mount -a
+```
+
+The reason is `rc.d/zfskeys`: since 15.0 it asks for the passphrase of a `keylocation=prompt` dataset at boot,
+and the script turns it on in `/etc/rc.conf` (`zfskeys_enable`, `zfskeys_prompt_enable`).
+Checked on 15.2 in QEMU; for 15.0 and 15.1 this follows from the code of `rc.d/zfskeys` only.
+
+The role has no switch for this yet, so **do not use `native` with 15.x on a server whose console you cannot reach**.
+If such a server is already waiting: type the passphrase on its console, log in and remove the two settings.
+After that 15.2 boots by itself and the dataset stays locked until it is unlocked by hand (checked):
+
+```
+sysrc -x zfskeys_enable zfskeys_prompt_enable
 ```
 
 ## If something goes wrong
@@ -186,6 +204,7 @@ zfs load-key -a && zfs mount -a
 | `A pool named ... exists on a disk that is not part of this install` | See [Pool](#pool). | Clear the disk, add it, or rename the pool. |
 | The script does not end within `fiozl_install_timeout` | Slow mirror or slow disks. | Raise the timeout; the session keeps running, look into tmux. |
 | The wait for sshd fails | The system did not boot, or came up with another address. | Look at the console. Check the boot order, `fiozl_boot_mode` and the network variables. |
+| The wait for sshd fails with `fiozl_encryption_mode: native` on 15.x | The system waits for the passphrase on the console. | See [Encryption](#encryption). |
 | The wait succeeds but the host is MfsBSD again | The server did not boot from the disks. The check sees only an ssh banner and cannot tell the two systems apart. | Change the boot order. |
 
 ## Variables
@@ -211,7 +230,7 @@ The defaults are in `defaults/main.yml`. Only `fiozl_provider` usually has to be
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `fiozl_ftphost` | FreeBSD 14.4-RELEASE, amd64 | URL of the directory with `base.txz`, `kernel.txz`, ... Old releases disappear from the mirrors: set the release you need. |
+| `fiozl_ftphost` | FreeBSD 15.2-RELEASE, amd64 | URL of the directory with `base.txz`, `kernel.txz`, ... Old releases disappear from the mirrors: set the release you need. |
 | `fiozl_distdir` | _empty_ | Directory on the host with the archives already in it. Nothing is downloaded then; a missing archive is an error. |
 | `fiozl_install_debug` | `false` | Also unpack `base-dbg`, `lib32-dbg`, `kernel-dbg`. |
 | `fiozl_hostname` | `core.domain.com` | Hostname. |
