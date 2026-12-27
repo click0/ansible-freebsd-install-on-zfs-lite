@@ -14,12 +14,12 @@ fiozl_ashift_disk: '' # default - '4k'; '8k'; or '512b' (native 512-byte sectors
 fiozl_boot_mode: '' # default - 'auto' (auto-detect). Options: auto | bios | uefi | hybrid
 fiozl_install_debug: false # -x: also install debug sets (base-dbg, lib32-dbg, kernel-dbg)
 fiozl_hostname: '' # default - 'core.domain.com'
-fiozl_ftphost: 'http://ftp.freebsd.org/pub/FreeBSD/releases/amd64/14.4-RELEASE/' # url_dir with base.txz, kernel.txz, ...
+fiozl_ftphost: 'http://ftp.freebsd.org/pub/FreeBSD/releases/amd64/15.2-RELEASE/' # url_dir with base.txz, kernel.txz, ...
 fiozl_mode: '' # Single disk - stripe
 fiozl_distdir: '' # dir on the MfsBSD host with pre-fetched *.txz (then nothing is downloaded)
 fiozl_destdir: '' # default - '/mnt'
 fiozl_timezone: '' # default - 'Europe/Kyiv'
-fiozl_memdisksize: '' # default - '350' MB # deprecated
+fiozl_memdisksize: '' # deprecated, ignored by gozfs.sh 2.25+
 fiozl_offset_end_disk: '' # default - '2048' sectors (~1 MB)
 fiozl_iface: '' # autodetected when empty; REQUIRED when fiozl_ip is a static address
 fiozl_ip: '' # '' / 'DHCP' / 'auto' / '10.0.0.101/24'

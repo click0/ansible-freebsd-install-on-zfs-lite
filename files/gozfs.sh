@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Current Version: 2.24
+# Current Version: 2.26
 
 # original script by Philipp Wuensche at http://anonsvn.h3q.com/s/gpt-zfsroot.sh
 # This script is considered beer ware (http://en.wikipedia.org/wiki/Beerware)
@@ -48,12 +48,11 @@
 
 [ "${DEBUG:-}" = "1" ] && set -x
 
-ftphost="ftp://ftp.de.freebsd.org/pub/FreeBSD/releases/amd64/amd64/12.3-BETA3/"
+ftphost="http://ftp.de.freebsd.org/FreeBSD/releases/amd64/amd64/15.2-RELEASE"
 ftp_mirror_list="ftp6.ua ftp1.fr ftp2.de"
 filelist="base lib32 kernel"
 filelist_debug="base-dbg lib32-dbg kernel-dbg"
 filelist_optional="MANIFEST"			# only fetch
-memdisknumber=10
 #iface_manual=YES
 #manual_gw='defaultrouter="1.1.1.1"'			# gateway IP
 #manual_iface='ifconfig_vtnet0="inet 1.1.1.2/24"'	# interface IP
@@ -62,11 +61,13 @@ memdisknumber=10
 #manual_iface_v6='ifconfig_vtnet0_ipv6=""2001:41d0:0005:1000:0000:0000:0000:abcd/64"'	# interface IP
 
 usage="Usage: $0 -p <geom_provider> -s <swap_partition_size> -S <zfs_partition_size> -n <zpoolname> -f <ftphost>
-[ -m <zpool-raidmode> -d <distribution_dir> -D <destination_dir> -M <size_memory_disk> -o <offset_end_disk> -a <ashift_disk>
--B <boot_mode> -E <encryption_mode> -P <new_password> -t <timezone> -k <url_ssh_key_file> -K <url_ssh_key_dir>
+[ -m <zpool-raidmode> -d <distribution_dir> -D <destination_dir> -o <offset_end_disk> -a <ashift_disk>
+-B <boot_mode> -E <encryption_mode> -e <passphrase_file> -P <new_password> -t <timezone> -k <url_ssh_key_file> -K <url_ssh_key_dir>
 -z <file_zfs_skeleton> -Z <url_file_zfs_skeleton> -x ]
 [ -g <gateway> [-i <iface>] -I <IP_address/mask> -N <dns1,dns2,...> ]
 
+ftphost: URL of the directory with base.txz, kernel.txz, ...
+  (default: ${ftphost})
 boot_mode: auto (default), bios, uefi, hybrid
 ashift_disk: 512b, 4k (default), 8k
   512b -- native 512-byte sectors: no gnop wrapper, no gpart alignment
@@ -76,12 +77,13 @@ ashift_disk: 512b, 4k (default), 8k
           cannot label a provider with 8K sectors)
 encryption_mode: none (default), native
   When 'native': creates an extra encrypted dataset <poolname>/encrypted
-  with aes-256-gcm. Passphrase source (in priority order):
-    -e <file>  --  read passphrase from file (recommended; avoids shell quoting)
+  with aes-256-gcm; the rest of the system is NOT encrypted.
+  Passphrase (8-512 bytes) source, in priority order:
+    -e <file>  --  first line of the file (recommended; avoids shell quoting)
     \$ZFS_ENCRYPT_PASSPHRASE env var
     interactive prompt (only when a tty is attached)
-  keylocation=prompt: unlock after boot with 'zfs load-key -a && zfs mount -a'
-  (prompted at boot only where rc.d/zfskeys supports zfskeys_prompt_enable).
+  The boot never waits for the passphrase. Unlock the dataset after each boot:
+    zfs load-key <poolname>/encrypted && zfs mount <poolname>/encrypted
 -x: also install debug distribution sets (base-dbg, lib32-dbg, kernel-dbg)
 -N: comma- or space-separated DNS servers for the target system"
 
@@ -99,9 +101,9 @@ while getopts p:P:s:S:n:N:h:f:m:M:o:d:D:t:g:i:I:a:B:E:e:z:Z:k:K:x arg; do
 	n) poolname=${OPTARG} ;;
 	N) nameserver=${OPTARG} ;;
 	h) hostname=${OPTARG} ;;
-	f) ftphost=${OPTARG} ;;
+	f) ftphost=${OPTARG:-$ftphost} ;;
 	m) mode=${OPTARG} ;;
-	M) memdisksize=${OPTARG} ;;
+	M) ;;	# deprecated, ignored
 	o) offset=${OPTARG} ;;
 	d) distdir=${OPTARG} ;;	# source of local system archives
 	D) destdir=${OPTARG} ;;	# mount point of the new pool
@@ -139,9 +141,7 @@ if [ -z "$devcount" ] || [ "$devcount" = ' ' ] || [ "$devcount" = "0" ]; then
 fi
 
 #[ -z "$distdir" ] && distdir="/mfs"
-[ -z "$ftphost" ] && ftphost="ftp://ftp.de.freebsd.org/pub/FreeBSD/releases/amd64/amd64/12.3-BETA3/"
 [ -z "$timezone" ] && timezone="Europe/Kyiv"
-[ -z "$memdisksize" ] && memdisksize=350M # deprecated
 [ -z "$password" ] && password="mfsroot123"
 [ -z "$hostname" ] && hostname="core.domain.com"
 [ -z "$ashift" ] && ashift="4k"		# 512b, 4k or 8k
@@ -182,38 +182,38 @@ case "$encryption_mode" in
 	*) exerr "Invalid encryption mode: $encryption_mode. Use none or native." ;;
 esac
 
-encrypt_keyfile=""
+# Do not install an unencrypted system when a passphrase was given.
+if [ -n "$encrypt_passphrase_file" ] && [ "$encryption_mode" = "none" ]; then
+	exerr "-e <file> needs -E native."
+fi
+
+# The passphrase is kept in a shell variable only and is never written to disk.
+encrypt_passphrase=""
 if [ "$encryption_mode" = "native" ]; then
-	encrypt_keyfile=$(mktemp /tmp/zfs_passphrase.XXXXXX) || exerr "Cannot create passphrase tempfile"
-	chmod 600 "$encrypt_keyfile"
 	if [ -n "$encrypt_passphrase_file" ]; then
 		# Most shell-portable path (csh-friendly, no quoting hazards).
-		[ -r "$encrypt_passphrase_file" ] || {
-			rm -f "$encrypt_keyfile"
-			exerr "Passphrase file not readable: $encrypt_passphrase_file"
-		}
-		# Strip any trailing newline so 'echo passphrase > file' just works.
-		awk 'NR==1{printf "%s", $0; exit}' "$encrypt_passphrase_file" > "$encrypt_keyfile"
+		[ -r "$encrypt_passphrase_file" ] || exerr "Passphrase file not readable: $encrypt_passphrase_file"
+		encrypt_passphrase=$(head -n 1 "$encrypt_passphrase_file")
 	elif [ -n "$ZFS_ENCRYPT_PASSPHRASE" ]; then
-		printf '%s' "$ZFS_ENCRYPT_PASSPHRASE" > "$encrypt_keyfile"
+		encrypt_passphrase=$ZFS_ENCRYPT_PASSPHRASE
 	else
 		# No file, no env var: only a real terminal can supply it interactively.
 		# Refuse to block forever when run unattended (e.g. detached tmux/ansible).
-		if [ ! -t 0 ]; then
-			rm -f "$encrypt_keyfile"
-			exerr "encryption_mode=native but no passphrase: pass -e <file> or set \$ZFS_ENCRYPT_PASSPHRASE (no interactive tty)."
-		fi
-		printf 'Enter ZFS encryption passphrase (>=8 chars): ' >&2
+		[ -t 0 ] || exerr "encryption_mode=native but no passphrase: pass -e <file> or set \$ZFS_ENCRYPT_PASSPHRASE (no interactive tty)."
+		printf 'Enter ZFS encryption passphrase (8-512 bytes): ' >&2
+		trap 'stty echo; exit 130' INT
 		stty -echo 2>/dev/null
 		IFS= read -r encrypt_passphrase
 		stty echo 2>/dev/null
+		trap - INT
 		echo >&2
-		if [ "${#encrypt_passphrase}" -lt 8 ]; then
-			rm -f "$encrypt_keyfile"
-			exerr "Passphrase too short (need >=8 chars)"
-		fi
-		printf '%s' "$encrypt_passphrase" > "$encrypt_keyfile"
-		unset encrypt_passphrase
+	fi
+	unset ZFS_ENCRYPT_PASSPHRASE
+	# The limits of ZFS itself. Check them now: "zfs create" would complain only
+	# after the disks have been wiped.
+	encrypt_passphrase_len=$(($(printf '%s' "$encrypt_passphrase" | wc -c)))
+	if [ "$encrypt_passphrase_len" -lt 8 ] || [ "$encrypt_passphrase_len" -gt 512 ]; then
+		exerr "ZFS encryption passphrase must be 8-512 bytes long, got ${encrypt_passphrase_len}."
 	fi
 fi
 
@@ -291,32 +291,6 @@ sysctl kern.geom.label.gptid.enable=0
 sysctl kern.geom.debugflags=16
 # sysctl vfs.zfs.min_auto_ashift=13	# need module zfs
 
-if [ -n "$distdir" ]; then
-	if [ ! -d "$distdir" ]; then
-		mkdir -p "$distdir"
-		if [ ! -d "$distdir" ]; then
-			distdir="/opt$distdir"
-			mkdir -p "$distdir" || exit 1
-		fi
-	fi
-fi
-
-# A memory disk is only useful for an EMPTY distdir; never mount it over
-# pre-fetched archives (that would hide them and produce an empty system).
-distdir_has_sets=no
-[ -n "$distdir" ] && ls "$distdir"/*.txz >/dev/null 2>&1 && distdir_has_sets=yes
-if [ "$memdisksize" != "0" ] && [ -n "$distdir" ] && [ "$distdir_has_sets" = "no" ]; then
-	if [ -e "/dev/md$memdisknumber" ]; then
-		umount /dev/md$memdisknumber
-		mdconfig -d -u $memdisknumber
-	fi
-	if [ ! -e "/dev/md$memdisknumber" ]; then
-		mdconfig -a -s $memdisksize -u $memdisknumber
-		newfs -U /dev/md$memdisknumber
-		mount /dev/md$memdisknumber "$distdir"
-	fi
-fi
-
 # set our default zpool mirror-mode
 if [ -z "$mode" ]; then
 	if [ "$devcount" -eq "1" ]; then
@@ -379,6 +353,27 @@ get_disk_labelname() {
 	disk=${disk%%=*}
 }
 
+# Last checks before the disks are touched: a missing disk or distribution set
+# must not be noticed only after the disks have been wiped.
+for disk in $provider; do
+	get_disk_labelname
+	[ -e "/dev/$disk" ] || exerr "ERROR: disk $disk does not exist"
+done
+if [ -n "$distdir" ]; then
+	[ -d "$distdir" ] || exerr "Distribution directory not found: $distdir"
+	# absolute path: the sets are unpacked after "cd $destdir"
+	distdir=$(cd "$distdir" && pwd) || exit 1
+	for file in ${filelist}; do
+		[ -r "$distdir/$file.txz" ] || exerr "Distribution set not found: $distdir/$file.txz"
+	done
+else
+	ftphost=${ftphost%/}
+	for file in ${filelist}; do
+		fetch -T 30 -s "$ftphost/$file.txz" >/dev/null \
+			|| exerr "Distribution set not available: $ftphost/$file.txz\nCheck the network and -f <ftphost>, or use -d <distribution_dir>. The disks were not changed."
+	done
+fi
+
 # stop swapping
 for swapdev in $(swapinfo 2>/dev/null | awk 'NR>1 && $1 ~ /^\//{print $1}'); do
 	swapoff "$swapdev"
@@ -387,10 +382,6 @@ done
 echo "Creating GPT label on disks:"
 for disk in $provider; do
 	get_disk_labelname
-	if [ ! -e "/dev/$disk" ]; then
-		echo " -> ERROR: $disk does not exist"
-		exit 1
-	fi
 	echo " -> $disk"
 	# against PR 196102
 	# todo need to do tests
@@ -586,7 +577,7 @@ zfs create -o mountpoint=/ $poolname/ROOT/default || exerr "Could not create $po
 zpool set bootfs=$poolname/ROOT/default $poolname
 
 if [ -n "${url_file_zfs_skeleton}" ]; then
-	fetch -o /tmp/zfs_skeleton.sh "${url_file_zfs_skeleton}" && sh /tmp/zfs_skeleton.sh
+	fetch -o /tmp/zfs_skeleton.sh "${url_file_zfs_skeleton}" && poolname="$poolname" sh /tmp/zfs_skeleton.sh
 else
 	if [ -n "${file_zfs_skeleton}" ]; then
 		if [ -f "${file_zfs_skeleton}" ]; then
@@ -618,18 +609,15 @@ fi
 # Optional: create encrypted dataset (ZFS native encryption, OpenZFS 2.0+)
 if [ "$encryption_mode" = "native" ]; then
 	echo "Creating encrypted dataset $poolname/encrypted (aes-256-gcm)"
-	zfs create \
+	# stdin is not a tty here, so zfs reads the passphrase from the pipe
+	printf '%s\n' "$encrypt_passphrase" | zfs create \
 		-o encryption=aes-256-gcm \
 		-o keyformat=passphrase \
-		-o keylocation=file://"$encrypt_keyfile" \
+		-o keylocation=prompt \
 		-o mountpoint=/encrypted \
-		"$poolname/encrypted" || {
-			rm -f "$encrypt_keyfile"
-			exerr "Failed to create encrypted dataset (does the pool support feature@encryption?)"
-		}
-	# switch to prompt-on-boot so no plaintext key remains on disk
-	zfs set keylocation=prompt "$poolname/encrypted"
-	rm -f "$encrypt_keyfile"
+		"$poolname/encrypted" \
+		|| exerr "Failed to create encrypted dataset (does the pool support feature@encryption?)"
+	unset encrypt_passphrase
 fi
 
 zpool export $poolname
@@ -638,6 +626,13 @@ zpool import -f -d /dev/gpt/ -o altroot=$destdir -o cachefile=/tmp/zpool.cache $
 # never unpack the system into the live (memory) filesystem
 [ "$(zfs get -H -o value mounted "$poolname/ROOT/default" 2>/dev/null)" = "yes" ] \
 	|| exerr "$poolname/ROOT/default is not mounted on $destdir"
+
+# The import above did not load the key, so /encrypted is now the bare mount
+# point on the unencrypted root. Make it immutable: nothing can be written there
+# in plain text while the dataset is locked.
+if [ "$encryption_mode" = "native" ]; then
+	chflags schg "$destdir/encrypted" || echo "WARN: could not protect $destdir/encrypted"
+fi
 
 zfs list
 
@@ -674,7 +669,6 @@ for file in ${filelist}; do
 	if [ "x$distdir" = "x" ]; then
 		(fetch --retry -o - "$ftphost/$file.txz" | tar --unlink -xpJf -) || exit
 	else
-		[ -e "$distdir/$file.txz" ] || exerr "Distribution set not found: $distdir/$file.txz"
 		tar --unlink -xpJf "$distdir/$file.txz" || exit
 	fi
 done
@@ -701,14 +695,6 @@ sshd_enable="YES"
 sshd_flags="-oPort=22 -oCompression=yes -oPermitRootLogin=yes -oPasswordAuthentication=yes -oUseDNS=no"
 dumpdev="AUTO"
 EOF
-
-# Encrypted dataset uses keylocation=prompt. rc.d/zfskeys asks for the key at
-# boot only on releases that know zfskeys_prompt_enable; elsewhere unlock it
-# manually after boot: zfs load-key -a && zfs mount -a
-if [ "$encryption_mode" = "native" ]; then
-	echo 'zfskeys_enable="YES"' >>$destdir/etc/rc.conf
-	echo 'zfskeys_prompt_enable="YES"' >>$destdir/etc/rc.conf
-fi
 
 # apply DNS settings to target
 if [ -n "$nameserver" ]; then
@@ -895,6 +881,11 @@ echo zpool status:
 zpool status
 echo
 echo "Please reboot the system from the harddisk(s), remove the FreeBSD media from you cdrom!"
+if [ "$encryption_mode" = "native" ]; then
+	echo
+	echo "$poolname/encrypted stays locked after every boot. To unlock it, log in and run:"
+	echo "  zfs load-key $poolname/encrypted && zfs mount $poolname/encrypted"
+fi
 
 zpool export -f $poolname
 
