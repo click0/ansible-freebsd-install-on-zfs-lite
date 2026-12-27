@@ -16,7 +16,7 @@ MfsBSD runs from memory and leaves the disks free. This role turns such a host i
 partitions, ZFS pool, base system, boot loader, network, ssh access. No questions are asked and no console is needed.
 
 The role is a thin runner (hence `lite`) for one shell script,
-[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.25**.
+[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.26**.
 The script does the installation; the role checks the variables, runs the script, watches it and reboots the host.
 
 MfsBSD can be started from a CD, PXE, the provider's rescue mode, or from a running Linux with the role
@@ -164,35 +164,27 @@ The sector size of a pool cannot be changed later.
 ## Encryption
 
 `fiozl_encryption_mode: native` adds one encrypted dataset, `<pool>/encrypted` (OpenZFS native encryption, `aes-256-gcm`),
-mounted at `/encrypted`. The root filesystem is **not** encrypted.
+mounted at `/encrypted`. The root filesystem is **not** encrypted, so the server boots without anybody at the console.
 
-- The passphrase (at least 8 characters) comes from `fiozl_encrypt_passphrase` (keep it in `ansible-vault`;
-  the role uploads it to a root-only file) or from a file that is already on the host (`fiozl_encrypt_passphrase_file`).
-- After the dataset is created it is switched to `keylocation=prompt` and the temporary key file is removed:
-  the passphrase is not stored on the disks.
-- After every boot the dataset is locked, and what happens next depends on the release:
-
-| Installed release | At boot |
-| --- | --- |
-| 15.0 and newer (the default 15.2 included) | The boot **stops and waits for the passphrase on the console**, before the network and `sshd` are started. With the right passphrase the dataset is mounted and the boot goes on. A server without console access does not come up, and the wait for sshd at the end of the role fails. |
-| 14.4 and older | The server boots without anybody at the console; the dataset stays locked until you unlock it by hand. |
-
-To unlock by hand:
+- The passphrase (8 to 512 bytes) comes from `fiozl_encrypt_passphrase` (keep it in `ansible-vault`;
+  the role uploads it to a root-only file on MfsBSD) or from a file that is already on the host (`fiozl_encrypt_passphrase_file`).
+  Its length is checked before the disks are touched.
+- The dataset is created with `keylocation=prompt`: the passphrase is not stored on the disks.
+- After every boot the dataset is locked. The boot does not wait for the passphrase; log in and unlock it:
 
 ```
-zfs load-key -a && zfs mount -a
+zfs load-key <pool>/encrypted && zfs mount <pool>/encrypted
 ```
 
-The reason is `rc.d/zfskeys`: since 15.0 it asks for the passphrase of a `keylocation=prompt` dataset at boot,
-and the script turns it on in `/etc/rc.conf` (`zfskeys_enable`, `zfskeys_prompt_enable`).
-Checked on 15.2 in QEMU; for 15.0 and 15.1 this follows from the code of `rc.d/zfskeys` only.
+- While the dataset is locked, the empty directory `/encrypted` on the root filesystem is immutable (`schg`),
+  so nothing can be written there in plain text by mistake.
 
-The role has no switch for this yet, so **do not use `native` with 15.x on a server whose console you cannot reach**.
-If such a server is already waiting: type the passphrase on its console, log in and remove the two settings.
-After that 15.2 boots by itself and the dataset stays locked until it is unlocked by hand (checked):
+`rc.d/zfskeys` is deliberately not enabled. Since FreeBSD 15.0 it asks for the passphrase on the console
+before the network and `sshd` are started, and a server without console access would never come up.
+If you do have a console and want that prompt, turn it on yourself:
 
 ```
-sysrc -x zfskeys_enable zfskeys_prompt_enable
+sysrc zfskeys_enable=YES zfskeys_prompt_enable=YES
 ```
 
 ## If something goes wrong
@@ -201,10 +193,10 @@ sysrc -x zfskeys_enable zfskeys_prompt_enable
 | --- | --- | --- |
 | The play stops at the variable check | The combination of variables cannot work. The host was not touched. | Read the message, fix the variables. |
 | The play stops after the script, with its output | The script failed. The host is still in MfsBSD. | `tmux attach -t Install_FreeBSD` on the host for the full output. Fix the cause and run the role again: it starts from clean disks. |
+| `Distribution set not available` or `Distribution set not found` | The release archives cannot be fetched from `fiozl_ftphost` (or are missing in `fiozl_distdir`). The script checks this before it touches the disks, so they were not changed. | Check the URL and the network of MfsBSD, or the directory. |
 | `A pool named ... exists on a disk that is not part of this install` | See [Pool](#pool). | Clear the disk, add it, or rename the pool. |
 | The script does not end within `fiozl_install_timeout` | Slow mirror or slow disks. | Raise the timeout; the session keeps running, look into tmux. |
 | The wait for sshd fails | The system did not boot, or came up with another address. | Look at the console. Check the boot order, `fiozl_boot_mode` and the network variables. |
-| The wait for sshd fails with `fiozl_encryption_mode: native` on 15.x | The system waits for the passphrase on the console. | See [Encryption](#encryption). |
 | The wait succeeds but the host is MfsBSD again | The server did not boot from the disks. The check sees only an ssh banner and cannot tell the two systems apart. | Change the boot order. |
 
 ## Variables

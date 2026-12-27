@@ -19,7 +19,7 @@ fiozl_mode: '' # Single disk - stripe
 fiozl_distdir: '' # dir on the MfsBSD host with pre-fetched *.txz (then nothing is downloaded)
 fiozl_destdir: '' # default - '/mnt'
 fiozl_timezone: '' # default - 'Europe/Kyiv'
-fiozl_memdisksize: '' # default - '350' MB # deprecated
+fiozl_memdisksize: '' # deprecated, ignored by gozfs.sh 2.25+
 fiozl_offset_end_disk: '' # default - '2048' sectors (~1 MB)
 fiozl_iface: '' # autodetected when empty; REQUIRED when fiozl_ip is a static address
 fiozl_ip: '' # '' / 'DHCP' / 'auto' / '10.0.0.101/24'
