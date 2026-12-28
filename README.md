@@ -43,6 +43,7 @@ MfsBSD can be started from a CD, PXE, the provider's rescue mode, or from a runn
 - Ansible 2.11 or newer.
 - Direct access to the ssh port of the host for the final check (or see `fiozl_reboot_wait*`).
 - `sshpass`, if you log in to MfsBSD with a password.
+- The `ansible.posix` collection, if the inventory sets `ansible_shell_type = csh` (see [Usage](#usage)).
 
 **Host**
 - MfsBSD, the `standard` edition (`mini` lacks the needed tools, `se` is oversized by the FreeBSD archives it carries).
@@ -303,6 +304,14 @@ ansible_ssh_common_args='-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
 - **Password.** MfsBSD is entered with a password (`mfsroot` unless it was changed), which needs `sshpass` on the control node.
 - **Shell.** The login shell of root in MfsBSD is `csh`. `ansible_shell_type = csh` tells Ansible to build its commands for it;
   this is required at least when the control node is a FreeBSD host.
+  The `csh` shell plugin is not part of `ansible-core`: it comes with the `ansible.posix` collection.
+  The full `ansible` package includes that collection; with `ansible-core` alone install it,
+  otherwise the play stops at once with `Could not find the shell plugin required (csh)`:
+
+```
+ansible-galaxy collection install ansible.posix
+```
+
 - **Python** is installed by the role under `/usr/local`.
 - **Host key.** MfsBSD generates it at boot, hence the relaxed host key checking.
 
