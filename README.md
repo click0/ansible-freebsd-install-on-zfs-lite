@@ -16,7 +16,7 @@ MfsBSD runs from memory and leaves the disks free. This role turns such a host i
 partitions, ZFS pool, base system, boot loader, network, ssh access. No questions are asked and no console is needed.
 
 The role is a thin runner (hence `lite`) for one shell script,
-[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.26**.
+[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.33**.
 The script does the installation; the role checks the variables, runs the script, watches it and reboots the host.
 
 MfsBSD can be started from a CD, PXE, the provider's rescue mode, or from a running Linux with the role
@@ -89,7 +89,7 @@ The pool is created with `compression=lz4`, `atime=off`, NFSv4 ACLs and a 50 MB 
 (a full pool can still be cleaned up).
 
 If a pool with the same name already exists on a disk that is **not** part of the installation, the script stops
-before it creates anything: two pools with one name make the import ambiguous and the system could mount the wrong root.
+before the disks are touched: two pools with one name make the import ambiguous and the system could mount the wrong root.
 Clear that disk (`zpool labelclear`), add it to `fiozl_provider`, or choose another `fiozl_poolname`.
 
 ### Datasets
@@ -144,10 +144,16 @@ with DHCP they come from the lease.
 
 `fiozl_boot_mode` is `auto` by default: the system is installed for the mode MfsBSD itself was booted in.
 
-- `bios` - protective MBR and `gptzfsboot` in the `freebsd-boot` partition.
+- `bios` - protective MBR and `gptzfsboot` in the `freebsd-boot` partition. Both are taken from the release that is installed,
+  not from MfsBSD.
 - `uefi` - `loader.efi` on the EFI System Partition, both as `EFI/BOOT/BOOTX64.efi` (the path every firmware tries)
   and as `EFI/FreeBSD/loader.efi`. No boot entry is written to the firmware.
 - `hybrid` - both, for a disk that must start either way.
+
+UEFI Secure Boot must be turned off: the FreeBSD boot loader is not signed.
+
+A disk with 4096-byte sectors (the second number of `diskinfo <disk>`) will most likely boot only through UEFI.
+With `bios` and `hybrid` the script warns about such a disk, before the wipe and again at the end, and continues.
 
 MfsBSD started by GRUB on a UEFI machine (`mfsbsd_install_via_linux_lite` with a small ESP) believes it was booted by BIOS.
 `install_mfsbsd_iso.sh` 1.31+ leaves a hint for that case and `auto` follows it. In any other doubtful case set the mode explicitly.
@@ -161,6 +167,10 @@ MfsBSD started by GRUB on a UEFI machine (`mfsbsd_install_via_linux_lite` with a
 | `512b` | chosen by ZFS | Disks with native 512-byte sectors, when the smaller block is wanted. |
 
 The sector size of a pool cannot be changed later.
+The matching `vfs.zfs.min_auto_ashift` is written to `/etc/sysctl.conf` of the installed system,
+so a disk added to the pool later gets the same sector size.
+
+Disks with different sector sizes (512 and 4096 bytes) can be put in one mirror: the partitions get the same size in bytes.
 
 ## Encryption
 
@@ -180,13 +190,21 @@ zfs load-key <pool>/encrypted && zfs mount <pool>/encrypted
 - While the dataset is locked, the empty directory `/encrypted` on the root filesystem is immutable (`schg`),
   so nothing can be written there in plain text by mistake.
 
-`rc.d/zfskeys` is deliberately not enabled. Since FreeBSD 15.0 it asks for the passphrase on the console
-before the network and `sshd` are started, and a server without console access would never come up.
-If you do have a console and want that prompt, turn it on yourself:
+`rc.d/zfskeys` is deliberately not enabled: `/etc/rc.conf` gets `zfskeys_enable="NO"` and `zfskeys_prompt_enable="NO"`.
+Since FreeBSD 15.0 that script can ask for the passphrase on the console before the network and `sshd` are started,
+and a server without console access would never come up. What can be changed on the installed server:
 
-```
-sysrc zfskeys_enable=YES zfskeys_prompt_enable=YES
-```
+- **Prompt on the console during the boot** (FreeBSD 15.x), if you do have a console. The boot, and ssh with it, waits for the answer:
+
+  ```
+  sysrc zfskeys_enable=YES zfskeys_prompt_enable=YES
+  ```
+
+- **Passphrase in a file on a separate medium**, for example a USB stick, and `zfskeys_enable=YES`.
+- **Passphrase from a server in the network**, with the rc script `zfsnetkey`. It works in the background: the boot and ssh do not wait.
+
+The last two are described in the
+[README of the scripts](https://github.com/click0/FreeBSD-install-scripts#readme); the role does not set them up.
 
 ## If something goes wrong
 
@@ -195,7 +213,10 @@ sysrc zfskeys_enable=YES zfskeys_prompt_enable=YES
 | The play stops at the variable check | The combination of variables cannot work. The host was not touched. | Read the message, fix the variables. |
 | The play stops after the script, with its output | The script failed. The host is still in MfsBSD. | `tmux attach -t Install_FreeBSD` on the host for the full output. Fix the cause and run the role again: it starts from clean disks. |
 | `Distribution set not available` or `Distribution set not found` | The release archives cannot be fetched from `fiozl_ftphost` (or are missing in `fiozl_distdir`). The script checks this before it touches the disks, so they were not changed. | Check the URL and the network of MfsBSD, or the directory. |
-| `A pool named ... exists on a disk that is not part of this install` | See [Pool](#pool). | Clear the disk, add it, or rename the pool. |
+| `A pool named ... exists on a disk that is not part of this install` | See [Pool](#pool). The disks were not changed. | Clear the disk, add it, or rename the pool. |
+| `The partitions do not fit on disk ...` | `fiozl_swap_partition_size`, `fiozl_zfs_partition_size` and the boot partitions together do not fit on that disk, or less than 64 MB is left for ZFS. The disks were not changed. | Lower the sizes. |
+| `... is only an alias of ...` | `nvd0` is a link to `nda0` since FreeBSD 14 and `gpart` does not accept it. The disks were not changed. | Put the name from the message into `fiozl_provider`. |
+| `WARN: time zone ... not found` at the end of the script | The release has no such zone; the system was installed with UTC. | Run `tzsetup` on the installed system, or fix `fiozl_timezone` and install again. |
 | The script does not end within `fiozl_install_timeout` | Slow mirror or slow disks. | Raise the timeout; the session keeps running, look into tmux. |
 | The wait for sshd fails | The system did not boot, or came up with another address. | Look at the console. Check the boot order, `fiozl_boot_mode` and the network variables. |
 | The wait succeeds but the host is MfsBSD again | The server did not boot from the disks. The check sees only an ssh banner and cannot tell the two systems apart. | Change the boot order. |
