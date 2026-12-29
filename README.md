@@ -298,6 +298,21 @@ Install the role:
 ansible-galaxy role install click0.freebsd_install_on_zfs_lite
 ```
 
+Or straight from GitHub, without Ansible Galaxy - for example when Galaxy is not available.
+Galaxy keeps only the list of roles, the code comes from GitHub either way. `requirements.yml`:
+
+```yaml
+- name: click0.freebsd_install_on_zfs_lite
+  src: git+https://github.com/click0/ansible-freebsd-install-on-zfs-lite.git
+  version: 1.3.0  # a tag from the Releases page; without this line - the main branch
+```
+
+```
+ansible-galaxy role install -r requirements.yml
+```
+
+Keep the `name` line: without it the role is installed under the name of the repository and the playbooks do not find it.
+
 A playbook: two disks in a mirror, the network as MfsBSD has it. Facts cannot be gathered on a host without Python:
 
 ```yaml
