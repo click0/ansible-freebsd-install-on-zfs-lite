@@ -8,6 +8,7 @@ fiozl_provider:
   - 'ada0'
 #  - 'ada1'
 fiozl_swap_partition_size: '512M'
+fiozl_swap_mode: '' # default - 'plain' (a separate swap on every disk); 'mirror' - one swap mirrored over all disks (gmirror), needs 2+ disks
 fiozl_zfs_partition_size: ''  # full disk minus {{ fiozl_offset_end_disk }}
 fiozl_poolname: 'zroot'
 fiozl_ashift_disk: '' # default - '4k'; '8k'; or '512b' (native 512-byte sectors, no gnop)
@@ -52,6 +53,7 @@ fiozl_encrypt_passphrase_file: ''
 fiozl_script_options: >-
   {% for item in fiozl_provider %} -p {{ item | string | quote }}{% endfor %}
   -s {{ fiozl_swap_partition_size | string | quote }}
+  -w {{ fiozl_swap_mode | string | quote }}
   -S {{ fiozl_zfs_partition_size | string | quote }}
   -n {{ fiozl_poolname | string | quote }}
   -m {{ fiozl_mode | string | quote }}
