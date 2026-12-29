@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Current Version: 2.33
+# Current Version: 2.34
 
 # original script by Philipp Wuensche at http://anonsvn.h3q.com/s/gpt-zfsroot.sh
 # This script is considered beer ware (http://en.wikipedia.org/wiki/Beerware)
@@ -28,6 +28,7 @@
 #
 # -p sets the geom provider to use, you can use multiple. Add a name for the GPT labels: -p ad4=black -p ad6=white
 # -s sets the swap_partition_size to create, you can use k, m, g or t (1024 based), only whole numbers
+# -w sets the swap mode: plain (default, a separate swap on every disk) or mirror (one swap mirrored over all disks)
 # -S sets the zfs_partition_size to create, you can use k, m, g or t (1024 based), default is all available size
 # -n sets the name of the zpool to create
 # -m sets the zpool raid-mode, stripe (only single disk), mirror (at least two disks) and raidz (at least three disks) or raid10 with at least 4 disks
@@ -63,7 +64,7 @@ filelist_optional="MANIFEST"			# only fetch
 usage="Usage: $0 -p <geom_provider> -s <swap_partition_size> -S <zfs_partition_size> -n <zpoolname> -f <ftphost>
 [ -m <zpool-raidmode> -d <distribution_dir> -D <destination_dir> -o <offset_end_disk> -a <ashift_disk>
 -B <boot_mode> -E <encryption_mode> -e <passphrase_file> -P <new_password> -t <timezone> -k <url_ssh_key_file> -K <url_ssh_key_dir>
--z <file_zfs_skeleton> -Z <url_file_zfs_skeleton> -x ]
+-w <swap_mode> -z <file_zfs_skeleton> -Z <url_file_zfs_skeleton> -x ]
 [ -g <gateway> [-i <iface>] -I <IP_address/mask> -N <dns1,dns2,...> ]
 
 ftphost: URL of the directory with base.txz, kernel.txz, ...
@@ -84,6 +85,10 @@ encryption_mode: none (default), native
     interactive prompt (only when a tty is attached)
   The boot never waits for the passphrase. Unlock the dataset after each boot:
     zfs load-key <poolname>/encrypted && zfs mount <poolname>/encrypted
+swap_mode: plain (default), mirror
+  plain  -- every disk has its own swap. If a disk with used swap dies, the
+            system can stop working, even when the pool survives.
+  mirror -- one swap of the size -s, mirrored over all disks (gmirror)
 -x: also install debug distribution sets (base-dbg, lib32-dbg, kernel-dbg)
 -N: comma- or space-separated DNS servers for the target system"
 
@@ -92,7 +97,7 @@ exerr() {
 	exit 1
 }
 
-while getopts p:P:s:S:n:N:h:f:m:M:o:d:D:t:g:i:I:a:B:E:e:z:Z:k:K:x arg; do
+while getopts p:P:s:S:n:N:h:f:m:M:o:d:D:t:g:i:I:a:B:E:e:w:z:Z:k:K:x arg; do
 	case ${arg} in
 	p) provider="$provider ${OPTARG}" ;;
 	P) password=${OPTARG} ;;
@@ -115,6 +120,7 @@ while getopts p:P:s:S:n:N:h:f:m:M:o:d:D:t:g:i:I:a:B:E:e:z:Z:k:K:x arg; do
 	B) boot_mode=${OPTARG} ;;
 	E) encryption_mode=${OPTARG} ;;
 	e) encrypt_passphrase_file=${OPTARG} ;;
+	w) swap_mode=${OPTARG} ;;
 	z) file_zfs_skeleton=${OPTARG} ;;
 	Z) url_file_zfs_skeleton=${OPTARG} ;;
 	k) ssh_key_file="${ssh_key_file} ${OPTARG}" ;;
@@ -174,6 +180,13 @@ esac
 									# 1 MB approximately for every full and partial 1 TB of disk capacity.
 destdir=${destdir:-/mnt}
 esp_size="800m"						# EFI System Partition size
+
+# Swap mode (default: a separate swap on every disk)
+[ -z "$swap_mode" ] && swap_mode="plain"
+case "$swap_mode" in
+	plain | mirror) ;;
+	*) exerr "Invalid swap mode: $swap_mode. Use plain or mirror." ;;
+esac
 
 # Encryption mode (default: off)
 [ -z "$encryption_mode" ] && encryption_mode="none"
@@ -433,11 +446,40 @@ other_disk_devices() {
 	done
 }
 
+# Print "<mirror> our" or "<mirror> other" for every component of every gmirror:
+# is it on a disk of this install? Prints nothing if geom_mirror is not loaded.
+list_mirrors() {
+	gmirror status -s 2>/dev/null | while read -r _mirror _state _part _rest; do
+		case "$_part" in
+			gpt/* | label/*) _part=$(glabel status -s | awk -v p="$_part" '$1 == p { print $3 }') ;;
+			diskid/*) _part=$(glabel status -s | awk -v p="$_part" 'index(p, $1) == 1 { print $3; exit }') ;;
+		esac
+		_where="other"
+		for disk in $provider; do
+			get_disk_labelname
+			case "$_part" in
+				"$disk" | "$disk"[ps][0-9]*) _where="our" ;;
+			esac
+		done
+		echo "$_mirror $_where"
+	done | sort -u
+}
+
 # Last checks before the disks are touched: a missing disk or distribution set
 # must not be noticed only after the disks have been wiped.
+_disks=" "
+_labels=" "
 for disk in $provider; do
 	get_disk_labelname
 	[ -e "/dev/$disk" ] || exerr "ERROR: disk $disk does not exist"
+	case "$_disks" in
+		*" $disk "*) exerr "ERROR: disk $disk is given more than once.\nThe disks were not changed." ;;
+	esac
+	case "$_labels" in
+		*" $label "*) exerr "ERROR: label $label is given to more than one disk, every disk needs its own.\nThe disks were not changed." ;;
+	esac
+	_disks="$_disks$disk "
+	_labels="$_labels$label "
 	# gpart does not follow links such as nvd0 -> nda0 (NVMe, FreeBSD 14 and later)
 	if [ -L "/dev/$disk" ]; then
 		_real=$(readlink "/dev/$disk")
@@ -448,6 +490,23 @@ for disk in $provider; do
 done
 swap_partition_size=${swap_partition_size:-"0"}
 check_size
+if [ "$swap_mode" = "mirror" ]; then
+	[ "$devcount" -ge 2 ] || exerr "The swap mirror (-w mirror) needs at least two disks."
+	[ "$swap_partition_size" != "0" ] || exerr "The swap mirror (-w mirror) needs the size of the swap, use -s."
+	if ! kldstat -q -m g_mirror; then
+		kldload geom_mirror || exerr "The kernel module geom_mirror is not available, -w mirror can not be used.\nThe disks were not changed."
+		# it waits 4 seconds for the missing disks of an old mirror before it shows it
+		sleep 6
+	fi
+	if list_mirrors | grep -qx "mirror/swap other"; then
+		gmirror status swap
+		exerr "A mirror named 'swap' exists on a disk that is not part of this install (see above).\nRemove it (gmirror destroy swap) or add the disk with -p.\nThe disks were not changed."
+	fi
+fi
+for _mirror in $(list_mirrors | awk '{ print $1 }' | uniq -d); do
+	gmirror status "${_mirror#mirror/}"
+	exerr "The mirror /dev/$_mirror is also on a disk that is not part of this install (see above).\nRemove it (gmirror destroy ${_mirror#mirror/}) or add the disk with -p.\nThe disks were not changed."
+done
 if zpool list -H -o name 2>/dev/null | grep -qx "$poolname"; then
 	exerr "A pool named '$poolname' is already imported. Export or destroy it, or choose another name with -n.\nThe disks were not changed."
 fi
@@ -476,6 +535,12 @@ for swapdev in $(swapinfo 2>/dev/null | awk 'NR>1 && $1 ~ /^\//{print $1}'); do
 	swapoff "$swapdev"
 done
 
+# Remove old mirrors from our disks, or the partitions can not be deleted.
+# "gmirror stop" is not enough: the mirror would start again at once.
+for _mirror in $(list_mirrors | awk '$2 == "our" { print $1 }'); do
+	gmirror destroy "${_mirror#mirror/}" || exerr "Could not remove the old mirror /dev/$_mirror, is it in use?\nThe partitions were not changed."
+done
+
 echo "Creating GPT label on disks:"
 for disk in $provider; do
 	get_disk_labelname
@@ -486,9 +551,11 @@ for disk in $provider; do
 	if (gpart show /dev/$disk 2>/dev/null | grep -E -v '=>| - free -|^$'); then
 		disk_index_list="$(gpart show /dev/$disk | grep -E -v '=>| - free -|^$' | awk '{print $3;}' | sort -r)"
 		for disk_index in ${disk_index_list}; do
-			# wipe ZFS labels of an old pool: they outlive "gpart delete"
+			# wipe the labels of an old mirror or pool: they outlive "gpart delete"
 			for part in "/dev/${disk}p${disk_index}" "/dev/${disk}s${disk_index}"; do
-				[ -e "$part" ] && zpool labelclear -f "$part" >/dev/null 2>&1
+				[ -e "$part" ] || continue
+				gmirror clear "$part" >/dev/null 2>&1
+				zpool labelclear -f "$part" >/dev/null 2>&1
 			done
 			gpart delete -i ${disk_index} /dev/$disk || exit 1
 		done
@@ -526,14 +593,30 @@ if [ "$boot_mode" = "uefi" ] || [ "$boot_mode" = "hybrid" ]; then
 	done
 fi
 
+swap_parts=""
 if [ "${swap_partition_size}" ] && [ "${swap_partition_size}" != "0" ]; then
 	echo "Creating GPT swap partition with size ${swap_partition_size} on disks: "
 	for disk in $provider; do
 		get_disk_labelname
 		echo " ->  ${disk} (Label: ${label})"
 		gpart add -s "${swap_partition_size}" -t freebsd-swap ${gpart_align_arg} -l swap-"${label}" ${disk} >/dev/null
-		swapon /dev/gpt/swap-${label}
+		if [ "$swap_mode" = "mirror" ]; then
+			swap_parts="$swap_parts /dev/gpt/swap-${label}"
+		else
+			swapon /dev/gpt/swap-${label}
+		fi
 	done
+	if [ "$swap_mode" = "mirror" ]; then
+		echo "Creating the swap mirror /dev/mirror/swap"
+		# "prefer" is needed for crash dumps, see gmirror(8). "-F": swap is empty
+		# after a crash, there is nothing to synchronize
+		gmirror label -F -b prefer swap ${swap_parts} || exerr "Could not create the swap mirror"
+		for _i in 1 2 3 4 5; do
+			[ -e /dev/mirror/swap ] && break
+			sleep 1
+		done
+		swapon /dev/mirror/swap || exerr "Could not use the swap mirror"
+	fi
 fi
 
 # The ZFS partition has the same size on all disks: what fits on the smallest one.
@@ -725,7 +808,10 @@ cat <<EOF >$destdir/etc/fstab
 
 # Device		Mountpoint	FStype		Options	Dump	Pass#
 EOF
-if [ "$swap_partition_size" ] && [ "$swap_partition_size" != "0" ]; then
+if [ "$swap_mode" = "mirror" ]; then
+	echo "Adding the swap mirror in fstab: /dev/mirror/swap"
+	printf '/dev/mirror/swap\tnone\t\tswap\tsw\t0\t0\n' >>"$destdir/etc/fstab"
+elif [ "$swap_partition_size" ] && [ "$swap_partition_size" != "0" ]; then
 	echo "Adding swap partitions in fstab:"
 	for disk in $provider; do
 		get_disk_labelname
@@ -897,6 +983,14 @@ console="$loader_console"
 
 EOF
 
+if [ "$swap_mode" = "mirror" ]; then
+	cat <<EOF >>$destdir/boot/loader.conf
+# for the swap mirror
+geom_mirror_load="YES"
+
+EOF
+fi
+
 # If the memory is 3GB or less, then we reduce the allocated memory for ZFS
 if [ "$(sysctl -n hw.realmem)" -lt "$(((3 * 1024 * 1024 * 1024) + 2000))" ]; then
 	cat <<EOF >>$destdir/boot/loader.conf
@@ -986,10 +1080,14 @@ marker_name=$(basename "$(test -L "$0" && readlink "$0" || echo "$0")").complete
 touch "$destdir/root/$marker_name"
 
 zfs umount -a
-for disk in $provider; do
-	get_disk_labelname
-	swapoff /dev/gpt/swap-${label}
-done
+if [ "$swap_mode" = "mirror" ]; then
+	swapoff /dev/mirror/swap
+else
+	for disk in $provider; do
+		get_disk_labelname
+		swapoff /dev/gpt/swap-${label}
+	done
+fi
 
 echo zpool status:
 zpool status

@@ -16,7 +16,7 @@ MfsBSD runs from memory and leaves the disks free. This role turns such a host i
 partitions, ZFS pool, base system, boot loader, network, ssh access. No questions are asked and no console is needed.
 
 The role is a thin runner (hence `lite`) for one shell script,
-[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.33**.
+[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.34**.
 The script does the installation; the role checks the variables, runs the script, watches it and reboots the host.
 
 MfsBSD can be started from a CD, PXE, the provider's rescue mode, or from a running Linux with the role
@@ -68,11 +68,19 @@ including the labels of old ZFS pools.
 | `freebsd-swap` | `fiozl_swap_partition_size` | unless the size is `0` | `swap-<label>` |
 | `freebsd-zfs` | `fiozl_zfs_partition_size`, by default the rest of the disk | always | `system-<label>` |
 
-- `<label>` is the disk name, or your own if the disk is given as `disk=label`.
+- `<label>` is the disk name, or your own if the disk is given as `disk=label`. Every disk needs its own label;
+  a disk or a label given twice is refused before the disks are touched.
 - The smallest disk sets the size of the ZFS partition on all disks.
 - A small tail of each disk stays unused (`fiozl_offset_end_disk`), so that a replacement disk
   with a few sectors less still fits.
-- Swap is not mirrored: each disk has its own swap partition, all of them are listed in `/etc/fstab`.
+- Swap, `fiozl_swap_mode`:
+  - `plain` (default) - each disk has its own swap partition, all of them are listed in `/etc/fstab`.
+    If a disk with used swap dies, the server can stop working even though the pool survives.
+  - `mirror` - one swap of the size `fiozl_swap_partition_size`, mirrored over all disks with `gmirror` (`/dev/mirror/swap`).
+    Needs at least two disks. `geom_mirror_load="YES"` is added to `/boot/loader.conf`.
+- Old `gmirror` mirrors on the disks of the installation are removed. A mirror that also uses a disk outside of it is refused.
+- How to replace a failed disk, and how to move an installed server to a mirrored swap, is described in the
+  [README of the scripts](https://github.com/click0/FreeBSD-install-scripts#readme).
 - The boot loader is installed on every disk, so the system starts from any of them.
 
 ### Pool
@@ -215,6 +223,7 @@ The last two are described in the
 | `Distribution set not available` or `Distribution set not found` | The release archives cannot be fetched from `fiozl_ftphost` (or are missing in `fiozl_distdir`). The script checks this before it touches the disks, so they were not changed. | Check the URL and the network of MfsBSD, or the directory. |
 | `A pool named ... exists on a disk that is not part of this install` | See [Pool](#pool). The disks were not changed. | Clear the disk, add it, or rename the pool. |
 | `The partitions do not fit on disk ...` | `fiozl_swap_partition_size`, `fiozl_zfs_partition_size` and the boot partitions together do not fit on that disk, or less than 64 MB is left for ZFS. The disks were not changed. | Lower the sizes. |
+| `The mirror ... is also on a disk that is not part of this install`, `A mirror named 'swap' exists on a disk ...` | An old `gmirror` uses a disk outside of `fiozl_provider`. The disks were not changed. | Remove the mirror (`gmirror destroy <name>`) or add the disk. |
 | `... is only an alias of ...` | `nvd0` is a link to `nda0` since FreeBSD 14 and `gpart` does not accept it. The disks were not changed. | Put the name from the message into `fiozl_provider`. |
 | `WARN: time zone ... not found` at the end of the script | The release has no such zone; the system was installed with UTC. | Run `tzsetup` on the installed system, or fix `fiozl_timezone` and install again. |
 | The script does not end within `fiozl_install_timeout` | Slow mirror or slow disks. | Raise the timeout; the session keeps running, look into tmux. |
@@ -233,6 +242,7 @@ The defaults are in `defaults/main.yml`. Only `fiozl_provider` usually has to be
 | `fiozl_poolname` | `zroot` | Name of the pool. |
 | `fiozl_mode` | by number of disks | `stripe`, `mirror`, `raidz`, `raid10`. |
 | `fiozl_swap_partition_size` | `512M` | Swap partition on each disk; `0` - none. |
+| `fiozl_swap_mode` | `plain` | `plain` or `mirror`, see [Disks](#disks). |
 | `fiozl_zfs_partition_size` | rest of the disk | Size of the ZFS partition, e.g. `10G`. |
 | `fiozl_offset_end_disk` | `2048` | Sectors left unused at the end of each disk. |
 | `fiozl_ashift_disk` | `4k` | `4k`, `8k`, `512b`. |
