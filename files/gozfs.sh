@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Current Version: 2.34
+# Current Version: 2.35
 
 # original script by Philipp Wuensche at http://anonsvn.h3q.com/s/gpt-zfsroot.sh
 # This script is considered beer ware (http://en.wikipedia.org/wiki/Beerware)
@@ -53,7 +53,7 @@ ftphost="http://ftp.de.freebsd.org/FreeBSD/releases/amd64/amd64/15.2-RELEASE"
 ftp_mirror_list="ftp6.ua ftp1.fr ftp2.de"
 filelist="base lib32 kernel"
 filelist_debug="base-dbg lib32-dbg kernel-dbg"
-filelist_optional="MANIFEST"			# only fetch
+filelist_optional="MANIFEST"			# only fetch; MANIFEST also has the SHA-256 of the sets
 #iface_manual=YES
 #manual_gw='defaultrouter="1.1.1.1"'			# gateway IP
 #manual_iface='ifconfig_vtnet0="inet 1.1.1.2/24"'	# interface IP
@@ -515,6 +515,22 @@ other_devices=$(other_disk_devices)
 if [ -n "$other_devices" ]; then
 	check_other_pools "\nThe disks were not changed." $other_devices
 fi
+
+# SHA-256 of a set in MANIFEST, empty if there is none
+manifest_sum() {
+	[ -s "$manifest" ] && command -v sha256 >/dev/null || return 0
+	awk -v name="$1.txz" '$1 == name && length($2) == 64 { print tolower($2); exit }' "$manifest"
+}
+
+# Compare a file with the SHA-256 of its set in MANIFEST: check_sum <set> <file>
+# A set without a SHA-256 is accepted, there was a warning about it before.
+check_sum() {
+	_sum=$(manifest_sum "$1")
+	[ -n "$_sum" ] || return 0
+	[ "$(sha256 -q "$2")" = "$_sum" ] || return 1
+	echo "$1.txz: SHA-256 matches MANIFEST"
+}
+
 if [ -n "$distdir" ]; then
 	[ -d "$distdir" ] || exerr "Distribution directory not found: $distdir"
 	# absolute path: the sets are unpacked after "cd $destdir"
@@ -527,6 +543,31 @@ else
 	for file in ${filelist}; do
 		fetch -T 30 -s "$ftphost/$file.txz" >/dev/null \
 			|| exerr "Distribution set not available: $ftphost/$file.txz\nCheck the network and -f <ftphost>, or use -d <distribution_dir>. The disks were not changed."
+	done
+fi
+
+# MANIFEST is optional: a source without it is used unchecked, with a warning.
+if [ -n "$distdir" ]; then
+	manifest="$distdir/MANIFEST"
+else
+	manifest=/tmp/gozfs.MANIFEST
+	rm -f "$manifest"
+	fetch --retry -T 30 -o "$manifest" "$ftphost/MANIFEST"
+fi
+if [ ! -s "$manifest" ]; then
+	echo "WARN: no MANIFEST in ${distdir:-$ftphost}, the distribution sets will not be checked"
+elif ! command -v sha256 >/dev/null; then
+	echo "WARN: this system has no sha256, the distribution sets will not be checked"
+else
+	for file in ${filelist}; do
+		[ -n "$(manifest_sum "$file")" ] \
+			|| echo "WARN: MANIFEST has no SHA-256 of $file.txz, this set will not be checked"
+	done
+fi
+if [ -n "$distdir" ]; then
+	for file in ${filelist}; do
+		check_sum "$file" "$distdir/$file.txz" \
+			|| exerr "$distdir/$file.txz is damaged: its SHA-256 differs from MANIFEST.\nThe disks were not changed."
 	done
 fi
 
@@ -830,22 +871,32 @@ cat $destdir/etc/fstab
 cd "${destdir:-/}" || exit
 for file in ${filelist}; do
 	if [ "x$distdir" = "x" ]; then
-		(fetch --retry -o - "$ftphost/$file.txz" | tar --unlink -xpJf -) || exit
+		# Through a file on the new pool: only a checked set is unpacked, and
+		# the memory of a live system is too small for it.
+		set_file="$destdir/$file.txz"
+		for attempt in 1 2; do
+			rm -f "$set_file"
+			fetch --retry -o "$set_file" "$ftphost/$file.txz" \
+				|| exerr "Could not download $ftphost/$file.txz"
+			check_sum "$file" "$set_file" && break
+			[ "$attempt" = 1 ] \
+				|| exerr "$ftphost/$file.txz is damaged: its SHA-256 differs from MANIFEST.\nThe new system is not complete."
+			echo "WARN: SHA-256 of $file.txz differs from MANIFEST, downloading it again"
+		done
+		tar --unlink -xpJf "$set_file" || exit
+		rm -f "$set_file"
 	else
 		tar --unlink -xpJf "$distdir/$file.txz" || exit
 	fi
 done
 for file in ${filelist_optional}; do
-	if [ "x$distdir" = "x" ]; then
-		fetch --retry -o "$destdir" "$ftphost/$file"
-	fi
-	if [ "$file" = "MANIFEST" ]; then
+	if [ "$file" = "MANIFEST" ]; then	# downloaded before the disks were changed
+		[ -s "$manifest" ] || continue
 		mkdir -p /usr/freebsd-dist/
-		if [ "x$distdir" = "x" ]; then
-		    cp -a "$destdir/$file" /usr/freebsd-dist/
-		else
-			[ -e "$distdir/$file" ] && cp -a "$distdir/$file" /usr/freebsd-dist/
-		fi
+		cp -p "$manifest" /usr/freebsd-dist/MANIFEST
+		[ "x$distdir" = "x" ] && cp -p "$manifest" "$destdir/MANIFEST"
+	elif [ "x$distdir" = "x" ]; then
+		fetch --retry -o "$destdir" "$ftphost/$file"
 	fi
 done
 
