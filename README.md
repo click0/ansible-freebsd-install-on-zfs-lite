@@ -16,7 +16,7 @@ MfsBSD runs from memory and leaves the disks free. This role turns such a host i
 partitions, ZFS pool, base system, boot loader, network, ssh access. No questions are asked and no console is needed.
 
 The role is a thin runner (hence `lite`) for one shell script,
-[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.34**.
+[`gozfs.sh`](https://github.com/click0/FreeBSD-install-scripts/blob/master/gozfs.sh), bundled as **v2.35**.
 The script does the installation; the role checks the variables, runs the script, watches it and reboots the host.
 
 MfsBSD can be started from a CD, PXE, the provider's rescue mode, or from a running Linux with the role
@@ -117,7 +117,9 @@ The root dataset is created before the skeleton runs.
 ### System
 
 - The sets `base`, `lib32` and `kernel` from `fiozl_ftphost` are unpacked into the pool
-  (with `fiozl_install_debug` also the `-dbg` sets).
+  (with `fiozl_install_debug` also the `-dbg` sets). Their SHA-256 is compared with `MANIFEST` from the same place first:
+  for `fiozl_distdir` before the disks are touched, for `fiozl_ftphost` after the download to the new pool.
+  Without `MANIFEST`, or for a set that is not listed in it, the script prints a warning and goes on.
 - `/etc/rc.conf`: hostname, ZFS, network, `sshd`.
 - `/boot/loader.conf`: ZFS root, console on both the screen and the serial port (115200).
   On a machine with 3 GB of memory or less the ZFS ARC is limited to 200 MB.
@@ -221,6 +223,7 @@ The last two are described in the
 | The play stops at the variable check | The combination of variables cannot work. The host was not touched. | Read the message, fix the variables. |
 | The play stops after the script, with its output | The script failed. The host is still in MfsBSD. | `tmux attach -t Install_FreeBSD` on the host for the full output. Fix the cause and run the role again: it starts from clean disks. |
 | `Distribution set not available` or `Distribution set not found` | The release archives cannot be fetched from `fiozl_ftphost` (or are missing in `fiozl_distdir`). The script checks this before it touches the disks, so they were not changed. | Check the URL and the network of MfsBSD, or the directory. |
+| `... is damaged: its SHA-256 differs from MANIFEST` | The archive is damaged, or `MANIFEST` belongs to another build. From `fiozl_distdir` the disks were not changed. From `fiozl_ftphost` the archive was downloaded twice, the disks are already wiped and the system is not complete. | Put a good copy into the directory, or choose another mirror. After a failed download reboot into MfsBSD again, or destroy the new pool (`cd /; zpool destroy <pool>`), then run the role again. |
 | `A pool named ... exists on a disk that is not part of this install` | See [Pool](#pool). The disks were not changed. | Clear the disk, add it, or rename the pool. |
 | `The partitions do not fit on disk ...` | `fiozl_swap_partition_size`, `fiozl_zfs_partition_size` and the boot partitions together do not fit on that disk, or less than 64 MB is left for ZFS. The disks were not changed. | Lower the sizes. |
 | `The mirror ... is also on a disk that is not part of this install`, `A mirror named 'swap' exists on a disk ...` | An old `gmirror` uses a disk outside of `fiozl_provider`. The disks were not changed. | Remove the mirror (`gmirror destroy <name>`) or add the disk. |
@@ -254,7 +257,7 @@ The defaults are in `defaults/main.yml`. Only `fiozl_provider` usually has to be
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `fiozl_ftphost` | FreeBSD 15.2-RELEASE, amd64 | URL of the directory with `base.txz`, `kernel.txz`, ... Old releases disappear from the mirrors: set the release you need. |
+| `fiozl_ftphost` | FreeBSD 15.2-RELEASE, amd64 | URL of the directory with `base.txz`, `kernel.txz`, ... A GitHub release works too: `https://github.com/<owner>/<repo>/releases/download/<tag>`. Old releases disappear from the mirrors: set the release you need. |
 | `fiozl_distdir` | _empty_ | Directory on the host with the archives already in it. Nothing is downloaded then; a missing archive is an error. |
 | `fiozl_install_debug` | `false` | Also unpack `base-dbg`, `lib32-dbg`, `kernel-dbg`. |
 | `fiozl_hostname` | `core.domain.com` | Hostname. |
